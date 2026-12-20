@@ -207,6 +207,244 @@ def csv_output(headers, rows):
     return stream.getvalue()
 
 
+def _to_cents(value):
+    if not isinstance(value, Decimal):
+        raise SafetyError('Subset-sum amounts must be exact Decimal values.')
+    scaled = value * 100
+    if scaled != scaled.to_integral_value():
+        raise SafetyError('Subset-sum amounts must have at most two fractional digits.')
+    return int(scaled)
+
+
+def subset_sum_exact(items, target, *, max_items=24, max_subset_size=6, max_solutions=2, max_states=100000):
+    """Bounded exact Decimal subset-sum search supporting negative refunds.
+
+    Finds up to `max_solutions` (default 2) distinct subsets whose exact Decimal
+    sum equals `target`. Distinguishes unique match vs ambiguous multi-match vs
+    no_match vs bounded_out without ever using floating-point arithmetic.
+    """
+    if not isinstance(target, Decimal):
+        raise SafetyError('Subset-sum target must be an exact Decimal.')
+    if not isinstance(max_items, int) or max_items < 1:
+        raise SafetyError('max_items must be a positive integer.')
+    if not isinstance(max_subset_size, int) or max_subset_size < 1:
+        raise SafetyError('max_subset_size must be a positive integer.')
+    if not isinstance(max_solutions, int) or max_solutions < 1:
+        raise SafetyError('max_solutions must be a positive integer.')
+
+    target_cents = _to_cents(target)
+    normalized = []
+    for index, item in enumerate(items):
+        if not isinstance(item, dict) or 'id' not in item or 'amount' not in item:
+            raise SafetyError('Each subset-sum item must be a dict with id and Decimal amount.')
+        normalized.append((str(item['id']), _to_cents(item['amount']), item))
+    normalized.sort(key=lambda entry: (entry[0], entry[1]))
+
+    if len(normalized) > max_items:
+        return {
+            'target': str(target.quantize(Decimal('.01'))),
+            'status': 'bounded_out',
+            'reason': f'Candidate count ({len(normalized)}) exceeds max_items ({max_items}).',
+            'solutions': [],
+            'solution_count_at_least': 0,
+            'items_considered': len(normalized),
+            'states_visited': 0,
+        }
+
+    n = len(normalized)
+    suffix_pos = [0] * (n + 1)
+    suffix_neg = [0] * (n + 1)
+    for i in range(n - 1, -1, -1):
+        val = normalized[i][1]
+        suffix_pos[i] = suffix_pos[i + 1] + (val if val > 0 else 0)
+        suffix_neg[i] = suffix_neg[i + 1] + (val if val < 0 else 0)
+
+    solutions = []
+    chosen = []
+    states = 0
+    bounded = False
+
+    def search(start_idx, running):
+        nonlocal states, bounded
+        if len(solutions) >= max_solutions or bounded:
+            return
+        if len(chosen) >= max_subset_size or start_idx >= n:
+            return
+        if running + suffix_pos[start_idx] < target_cents or running + suffix_neg[start_idx] > target_cents:
+            return
+        for pos in range(start_idx, n):
+            if len(solutions) >= max_solutions or bounded:
+                return
+            states += 1
+            if states > max_states:
+                bounded = True
+                return
+            next_sum = running + normalized[pos][1]
+            chosen.append(pos)
+            if next_sum == target_cents:
+                solutions.append([
+                    {**normalized[i][2], 'amount': str(normalized[i][2]['amount'].quantize(Decimal('.01')))}
+                    for i in chosen
+                ])
+            if len(solutions) < max_solutions and len(chosen) < max_subset_size and pos + 1 < n:
+                search(pos + 1, next_sum)
+            chosen.pop()
+
+    search(0, 0)
+
+    if bounded and len(solutions) < max_solutions:
+        status = 'bounded_out'
+        reason = f'Search state budget ({max_states}) exhausted before proving uniqueness.'
+    elif len(solutions) == 1:
+        status = 'unique'
+        reason = 'Exactly one subset sums to the exact target amount.'
+    elif len(solutions) > 1:
+        status = 'ambiguous'
+        reason = 'Multiple distinct subsets sum to the exact same amount. Human review required.'
+    else:
+        status = 'no_match'
+        reason = 'No subset within bounds sums to the exact target amount.'
+
+    return {
+        'target': str(target.quantize(Decimal('.01'))),
+        'status': status,
+        'reason': reason,
+        'solutions': solutions,
+        'solution_count_at_least': len(solutions),
+        'items_considered': n,
+        'states_visited': states,
+    }
+
+
+def reconcile_subset_payouts(raw_profile, payments_csv, bank_csv, *, max_items=24, max_subset_size=6):
+    """Opt-in bounded Decimal subset-sum analysis on top of exact reconcile().
+
+    1) N-to-1 consolidated payouts: checks whether an orphan bank transfer
+       uniquely matches an exact subset of missing payment batches in the same
+       currency (demoting overlapping unique claims to ambiguous).
+    2) Partial-refund / held-item explanations: on single-currency mismatch
+       batches with one bank transfer, checks whether a proper subset of payment
+       rows in that batch sums to the exact received bank amount.
+    """
+    base = reconcile(raw_profile, payments_csv, bank_csv)
+    contract = validate_profile(raw_profile)
+    mapping = contract['mapping']
+
+    _, pay_rows = table(payments_csv)
+    pay_cols = mapping['payments']
+    rows_by_record = {}
+    for row in pay_rows:
+        vals = row['values']
+        try:
+            gross = money(vals[pay_cols['gross']].strip(), mapping['decimal_mark'])
+            fee = money(vals[pay_cols['fee']].strip(), mapping['decimal_mark'])
+            rows_by_record[row['record']] = {
+                'id': vals[pay_cols['id']].strip(),
+                'record': row['record'],
+                'batch': vals[pay_cols['batch']].strip(),
+                'gross': gross,
+                'fee': fee,
+                'net': gross - fee,
+            }
+        except SafetyError:
+            continue
+
+    missing_by_currency = defaultdict(list)
+    orphans = []
+    mismatches = []
+    for settlement in base['settlements']:
+        if settlement['status'] == 'missing' and settlement['currency'] in CURRENCIES:
+            missing_by_currency[settlement['currency']].append({
+                'id': settlement['batch'],
+                'batch': settlement['batch'],
+                'amount': Decimal(settlement['expected']),
+                'payment_records': settlement['payment_records'],
+            })
+        elif (settlement['status'] == 'orphan' and settlement['currency'] in CURRENCIES
+              and len(settlement['bank_records']) == 1):
+            orphans.append(settlement)
+        elif (settlement['status'] == 'mismatch' and settlement['currency'] in CURRENCIES
+              and len(settlement['bank_records']) == 1):
+            mismatches.append(settlement)
+
+    consolidated = []
+    for orphan in orphans:
+        currency = orphan['currency']
+        candidates = missing_by_currency.get(currency, [])
+        found = subset_sum_exact(
+            candidates,
+            Decimal(orphan['received']),
+            max_items=max_items,
+            max_subset_size=max_subset_size,
+        )
+        consolidated.append({
+            'bank_batch': orphan['batch'],
+            'bank_records': orphan['bank_records'],
+            'currency': currency,
+            'received': orphan['received'],
+            **found,
+        })
+
+    # If two orphan payouts both uniquely claim the same missing payment batch,
+    # neither claim is safe to auto-accept; demote both to ambiguous.
+    batch_claims = defaultdict(list)
+    for idx, entry in enumerate(consolidated):
+        if entry['status'] == 'unique':
+            for item in entry['solutions'][0]:
+                batch_claims[(entry['currency'], item['batch'])].append(idx)
+    overlapping = {idx for claimers in batch_claims.values() if len(claimers) > 1 for idx in claimers}
+    for idx in sorted(overlapping):
+        consolidated[idx]['status'] = 'ambiguous'
+        consolidated[idx]['reason'] = 'Claimed payment batch overlaps another consolidated bank transfer. Human review required.'
+
+    partial_matches = []
+    for mismatch in mismatches:
+        items = []
+        for rec in mismatch['payment_records']:
+            row = rows_by_record.get(rec)
+            if row is not None:
+                items.append({
+                    'id': row['id'],
+                    'record': row['record'],
+                    'amount': row['net'],
+                    'gross': str(row['gross']),
+                    'fee': str(row['fee']),
+                })
+        found = subset_sum_exact(
+            items,
+            Decimal(mismatch['received']),
+            max_items=max_items,
+            max_subset_size=min(max_subset_size, max(1, len(items) - 1)),
+        )
+        excluded_witnesses = []
+        all_ids = {item['id'] for item in items}
+        for sol in found['solutions']:
+            sol_ids = {item['id'] for item in sol}
+            excluded_witnesses.append(sorted(all_ids - sol_ids))
+        partial_matches.append({
+            'batch': mismatch['batch'],
+            'currency': mismatch['currency'],
+            'expected': mismatch['expected'],
+            'received': mismatch['received'],
+            'difference': mismatch['difference'],
+            'excluded_payment_ids': excluded_witnesses,
+            **found,
+        })
+
+    result = {
+        'format': 'doze-close-subset-v1',
+        'base_report_sha256': base['sha256'],
+        'profile_sha256': contract['sha256'],
+        'model_calls': 0,
+        'bounds': {'max_items': max_items, 'max_subset_size': max_subset_size},
+        'consolidated_payouts': consolidated,
+        'partial_matches': partial_matches,
+        'limitations': 'Exact Decimal subset-sum diagnostics only. Ambiguous or overlapping subsets are never guessed. Human review required.',
+    }
+    result['sha256'] = fingerprint(result)
+    return result
+
+
 def packet(contract, payments_csv, bank_csv, approved_sha256):
     report = reconcile(contract, payments_csv, bank_csv)
     if approved_sha256 != report['sha256']:
