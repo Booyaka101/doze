@@ -1,0 +1,130 @@
+{
+  "title": "Doze",
+  "repo_slug": "doze",
+  "category": "LOCAL AI / RECONCILIATION",
+  "meta_right": "BETA · PYTHON 3.11+ · MIT",
+  "tagline": "Teach a chore once with local Gemma, then reuse a tested mapping with zero inference.",
+  "schematic": "web",
+  "status": "beta",
+  "metrics": [
+    ["DEPENDENCIES", "Zero (stdlib)"],
+    ["WITNESS SUITE", "8/8 passed"],
+    ["OFFLINE CLI", "12/12 checks"],
+    ["UNIT TESTS", "128 pass, 1 skip"]
+  ],
+  "buttons": [
+    {
+      "label": "QUICK START",
+      "primary": true
+    },
+    {
+      "label": "PIPELINE"
+    },
+    {
+      "label": "CLI & VERIFY"
+    }
+  ],
+  "pipeline": [
+    {
+      "title": "Teach",
+      "lines": [
+        "Headers + human hint",
+        "Local Gemma via Ollama"
+      ]
+    },
+    {
+      "title": "Verify",
+      "lines": [
+        "8 witness fixtures",
+        "Schema drift refused"
+      ],
+      "accent": true
+    },
+    {
+      "title": "Sleep",
+      "lines": [
+        "Server blocks AI calls",
+        "Zero recurring tokens"
+      ]
+    },
+    {
+      "title": "Reconcile",
+      "lines": [
+        "Exact Decimal matching",
+        "Subset-sum & refunds"
+      ]
+    },
+    {
+      "title": "Hand Off",
+      "lines": [
+        "Hash-bound ZIP packet",
+        "Chained 52-week audit"
+      ]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "SYNTHETIC EVIDENCE / ZERO INFERENCE",
+    "rows": [
+      {
+        "label": "Witness suite (Gemma)",
+        "pct": 1.0,
+        "value": "8 / 8 passed",
+        "tone": "forest"
+      },
+      {
+        "label": "Swapped gross/fee",
+        "pct": 0.125,
+        "value": "1 / 8 (blocked)",
+        "tone": "accent"
+      },
+      {
+        "label": "Offline CLI proof",
+        "pct": 1.0,
+        "value": "12 / 12 checks",
+        "tone": "forest"
+      },
+      {
+        "label": "52 synthetic Fridays",
+        "pct": 0.788,
+        "value": "41 clean, 11 held",
+        "tone": "neutral"
+      }
+    ]
+  },
+  "demo": {
+    "title": "doze · sh",
+    "lines": [
+      {
+        "kind": "cmd",
+        "text": "python -m doze.close_cli --profile wf.json --payments p.csv --bank b.csv --mapping-approved"
+      },
+      {
+        "kind": "ok",
+        "text": "\"ready\": true, \"matched\": 4, \"exceptions\": 0, \"sha256\": \"aa288f7009e1...86148b\""
+      },
+      {
+        "kind": "cmd",
+        "text": "python tools/prove_close.py --recorded-gemma"
+      },
+      {
+        "kind": "out",
+        "text": "\"execution\": \"fresh Python CLI subprocesses with socket creation blocked\""
+      },
+      {
+        "kind": "ok",
+        "text": "\"network_calls\": 0, \"model_calls\": 0, \"packet_bytes\": 4344  # 12/12 checks passed"
+      },
+      {
+        "kind": "cmd",
+        "text": "python -m unittest discover -s tests"
+      },
+      {
+        "kind": "accent",
+        "text": "Ran 129 tests in 6.234s  OK (skipped=1)"
+      }
+    ]
+  },
+  "telemetry": {
+    "github_release": true
+  }
+}
