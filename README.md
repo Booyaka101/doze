@@ -169,6 +169,17 @@ python -m doze.close_cli --profile workflow.json --payments payments.csv --bank 
 
 The destination must be a **new file**. Existing packets and source files are never overwritten. Changed input, failed witnesses, or unresolved exceptions block the packet. Explicit mapping and report review are still required.
 
+Additional offline CLI modes (all zero model calls, no network):
+
+```sh
+python -m doze.close_cli --profile workflow.json --payments payments.csv --bank bank.csv --mapping-approved --subset-payouts
+python -m doze.close_cli --profile profile.json --probe-roles
+python -m doze.close_cli --profile workflow.json --year-chain-zip year.zip
+python -m doze.close_cli --verify-chain year-chain.json
+```
+
+`--year-chain-zip` also accepts `--weeks`, `--scheme` (`hash-chain-only`, `hmac-sha256-v1`, or `ed25519-dsse-v1`), `--hmac-key-env`, `--signing-key-file`, and `--key-id`. `--verify-chain` accepts `--public-key-file`, `--hmac-key-env`, `--require-scheme`, and `--expected-key-id`. Secret keys are never passed on argv. Plain profiles stay capped at 64 KB; workflow bundles and chain JSON packets allow up to 256 KB. The Friday Close web UI exposes the same opt-in subset-sum check, custom-schema role probes, and `hash-chain-only` year-chain ZIP export and verification (with AI asleep for year-chain generation).
+
 ```sh
 python -m unittest discover -s tests -v
 node --check doze/static/app.js
@@ -177,7 +188,7 @@ python tools/prove_close.py --recorded-gemma
 python tools/prove.py --compiled evidence/local-gemma-compile.json
 ```
 
-`python tools/prove_close.py` reproduces the 12-check offline proof with the saved hand-written workflow in fresh Python CLI subprocesses with socket creation blocked under `.doze`. Add `--recorded-gemma` to prove the saved live-model workflow (`evidence/close-offline-proof-gemma.json`). Latest full suite run: **129 tests run, 128 passed, 1 skipped** (the skipped symlink test needs OS permission to create symlinks on Windows). CI is configured in `.github/workflows/ci.yml` for Windows and Linux on Python 3.11 and 3.12.
+`python tools/prove_close.py` reproduces the 12-check offline proof with the saved hand-written workflow in fresh Python CLI subprocesses with socket creation blocked under `.doze`. Add `--recorded-gemma` to prove the saved live-model workflow (`evidence/close-offline-proof-gemma.json`). Latest full suite run: **138 tests run, 137 passed, 1 skipped** (the skipped symlink test needs OS permission to create symlinks on Windows). CI is configured in `.github/workflows/ci.yml` for Windows and Linux on Python 3.11 and 3.12.
 
 <p>
   <picture>
@@ -227,7 +238,9 @@ The original workspace at `/files` turns a plain-English file-sorting chore into
 
 </details>
 
-<details><summary><strong>Recent additions (2026-12-20, see CHANGELOG.md)</strong></summary>
+<details><summary><strong>Recent additions (2026-12-20 and 2027-01-01, see CHANGELOG.md)</strong></summary>
+
+- All three capabilities below are now wired into `doze/server.py` (`/api/close/reconcile` `subset_payouts`, `/api/close/role-probes`, `/api/close/year-chain`, `/api/close/year-chain-zip`, `/api/close/verify-chain`), `doze/close_cli.py`, and the Friday Close UI (`doze/static/close.html`, `close.js`, `close.css`), alongside fixes for `replay_year` payment counting, `export_chained_year_zip` `expected_key_id` forwarding, redundant settlement keys in `close.py`, boolean `weeks` / `expected_key_id` anti-downgrade guards, and lazy `compiler` import in `close_inference.py`.
 
 - Bounded exact `Decimal` subset-sum reconciliation (`subset_sum_exact`, `reconcile_subset_payouts`) in `doze/close.py` for N-to-1 consolidated payouts and partial-refund/excluded-row explanations, rejecting floats, isolating currencies, demoting overlapping unique claims, and distinguishing `unique`, `ambiguous`, `no_match`, and `bounded_out`.
 - Schema-agnostic counterexample witness synthesis (`synthesize_counterexample_witness`, `synthesize_role_probe_witnesses`) in `doze/close_inference.py` generating minimal verified CSV pairs that reconcile cleanly under one mapping and diverge under swapped or disagreeing mappings.

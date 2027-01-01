@@ -104,6 +104,26 @@ def make_server(engine, port=8741, demo=True):
                     if inference_enabled.is_set():
                         raise SafetyError('Put AI to sleep before the no-inference year replay.')
                     return self.reply(200, close_workflow.replay_year(body['profile']))
+                if route in ('/api/close/year-chain', '/api/close/year-chain-zip'):
+                    if inference_enabled.is_set():
+                        raise SafetyError('Put AI to sleep before the no-inference year replay.')
+                    if body.get('scheme', close_workflow.SCHEME_HASH_CHAIN) != close_workflow.SCHEME_HASH_CHAIN:
+                        raise SafetyError('HTTP year-chain endpoints support hash-chain-only; use offline close_cli for keyed signing.')
+                    weeks = body.get('weeks', 52)
+                    if type(weeks) is not int:
+                        raise SafetyError('weeks must be an integer between 1 and 52.')
+                    chained = close_workflow.build_chained_year_packet(
+                        body['profile'], weeks=weeks, scheme=close_workflow.SCHEME_HASH_CHAIN)
+                    if route == '/api/close/year-chain':
+                        return self.reply(200, chained)
+                    archive = close_workflow.export_chained_year_zip(
+                        chained, require_scheme=close_workflow.SCHEME_HASH_CHAIN)
+                    return self.reply(200, archive, 'application/zip')
+                if route == '/api/close/verify-chain':
+                    return self.reply(200, close_workflow.verify_chained_year_packet(
+                        body['packet'], require_scheme=body.get('require_scheme')))
+                if route == '/api/close/role-probes':
+                    return self.reply(200, close_inference.synthesize_role_probe_witnesses(body['profile']))
                 if route == '/api/close/teach':
                     if body.get('headers_approved') is not True:
                         raise SafetyError('Explicit approval to send these column names to local Ollama is required.')
@@ -120,7 +140,14 @@ def make_server(engine, port=8741, demo=True):
                 if route == '/api/close/reconcile':
                     if body.get('mapping_approved') is not True:
                         raise SafetyError('Review and approve the exact column mapping first.')
-                    return self.reply(200, close.reconcile(body['profile'], body['payments_csv'], body['bank_csv']))
+                    subset_payouts = body.get('subset_payouts', False)
+                    if type(subset_payouts) is not bool:
+                        raise SafetyError('subset_payouts must be a boolean.')
+                    report = close.reconcile(body['profile'], body['payments_csv'], body['bank_csv'])
+                    if subset_payouts:
+                        report['subset_analysis'] = close.reconcile_subset_payouts(
+                            body['profile'], body['payments_csv'], body['bank_csv'])
+                    return self.reply(200, report)
                 if route == '/api/close/packet':
                     if body.get('mapping_approved') is not True or body.get('report_approved') is not True:
                         raise SafetyError('Explicit mapping and report review are required before a handoff.')

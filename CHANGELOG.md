@@ -1,5 +1,21 @@
 # Changelog
 
+## 2027-01-01
+
+### Added
+
+- Loopback-authenticated HTTP routes in `doze/server.py` (under existing Host, Origin, and `X-Doze-Token` CSRF checks): opt-in boolean `subset_payouts` on `POST /api/close/reconcile` (attaching `subset_analysis` without changing `ready` or `sha256`), `POST /api/close/role-probes`, AI-asleep-gated `POST /api/close/year-chain` and `POST /api/close/year-chain-zip` (`hash-chain-only`), and `POST /api/close/verify-chain`.
+- Offline CLI modes in `doze/close_cli.py`: `--subset-payouts`, `--probe-roles`, `--year-chain-zip` (exclusive `'xb'`, supports `--weeks`, `--scheme`, `--hmac-key-env`, `--signing-key-file`, `--key-id`), and `--verify-chain` (supports `--public-key-file`, `--hmac-key-env`, `--require-scheme`, `--expected-key-id`). Never reads secret keys from argv. Keeps the 64 KB cap for plain profiles and allows up to 256 KB for workflow bundles and chain JSON packets.
+- Friday Close UI controls in `doze/static/close.html`, `doze/static/close.js`, and `doze/static/close.css` for opt-in subset-sum payout explanations (read-only; never marks unresolved items clean), schema-agnostic role probing in `#proof-panel`, and hash-chained year ZIP export plus `year-chain.json` verification in `#year-panel`.
+
+### Fixed
+
+- `replay_year` in `doze/close_workflow.py` now sums `report['source_records']['payments']` across all 52 weeks instead of hardcoding `1248`.
+- `export_chained_year_zip` in `doze/close_workflow.py` now accepts optional `expected_key_id` and forwards it to `verify_chained_year_packet`.
+- `build_chained_year_packet` rejects boolean `weeks` values via `type(weeks) is not int`, and `verify_chained_year_packet` refuses `expected_key_id` on unsigned `hash-chain-only` packets.
+- `reconcile` in `doze/close.py` removes redundant `'gross'` and `'fees'` keys before `**amounts`.
+- `doze/close_inference.py` imports `compiler` lazily inside `compile_mapping` so offline CLI subprocesses with `socket.socket` blocked never pull in `urllib.request`/`ssl`.
+
 ## 2026-12-20
 
 ### Added

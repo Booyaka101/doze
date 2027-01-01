@@ -164,7 +164,7 @@ def reconcile(raw_profile, payments_csv, bank_csv):
         if len(currencies) > 1:
             amounts = dict.fromkeys(amounts)
         settlements.append({'batch': batch, 'currency': next(iter(currencies)) if len(currencies) == 1 else 'MIXED',
-                            'status': status, 'reason': reason, 'gross': str(gross), 'fees': str(fee),
+                            'status': status, 'reason': reason,
                             **amounts,
                             'payment_records': [r['record'] for r in payments], 'bank_records': [r['record'] for r in bank]})
     ready = bool(settlements) and not issues and all(s['status'] == 'matched' for s in settlements)

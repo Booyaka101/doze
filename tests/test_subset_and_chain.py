@@ -203,6 +203,11 @@ class ChainedClosePacketTests(unittest.TestCase):
         self.assertFalse(bad['valid'])
         self.assertIn('Week 17', bad['reason'])
 
+        # Reject expected_key_id on unsigned hash-chain-only packets.
+        key_id_downgrade = verify_chained_year_packet(pkt, expected_key_id='expected-k1')
+        self.assertFalse(key_id_downgrade['valid'])
+        self.assertIn('downgrade', key_id_downgrade['reason'].lower())
+
         # Exporting verified ZIP works; exporting tampered packet fails.
         raw_zip = export_chained_year_zip(pkt)
         with zipfile.ZipFile(io.BytesIO(raw_zip)) as archive:
@@ -239,6 +244,33 @@ class ChainedClosePacketTests(unittest.TestCase):
         # Short secret rejected loudly.
         with self.assertRaisesRegex(SafetyError, 'at least 16 bytes'):
             build_chained_year_packet(self.profile, weeks=4, hmac_key=b'too-short')
+
+        # export_chained_year_zip forwards expected_key_id.
+        ok_zip = export_chained_year_zip(pkt, hmac_key=secret, require_scheme=SCHEME_HMAC_SHA256, expected_key_id='hmac-k1')
+        self.assertTrue(ok_zip.startswith(b'PK'))
+        with self.assertRaisesRegex(SafetyError, 'Refusing to export'):
+            export_chained_year_zip(pkt, hmac_key=secret, require_scheme=SCHEME_HMAC_SHA256, expected_key_id='wrong-key')
+
+    def test_replay_year_sums_actual_payment_counts(self):
+        from doze.close_workflow import replay_year
+        fake_report = {'ready': True, 'matched': 1, 'exceptions': 0,
+                       'source_records': {'payments': 5, 'bank': 1}, 'sha256': '0' * 64}
+        with patch('doze.close_workflow.reconcile', return_value=fake_report):
+            result = replay_year(self.profile)
+        self.assertEqual(result['payments'], 52 * 5)
+
+    def test_reconcile_settlement_has_no_redundant_keys_and_nulls_mixed_currency(self):
+        from doze.close_demo import demo
+        data = demo('clean')
+        mixed = data['payments_csv'].replace(',USD\n', ',EUR\n', 1)
+        report = reconcile(self.profile, mixed, data['bank_csv'])
+        conflict = next(s for s in report['settlements'] if s['status'] == 'currency_conflict')
+        self.assertEqual(list(conflict.keys()), [
+            'batch', 'currency', 'status', 'reason', 'gross', 'fees', 'expected',
+            'received', 'difference', 'payment_records', 'bank_records',
+        ])
+        self.assertIsNone(conflict['gross'])
+        self.assertIsNone(conflict['fees'])
 
     def test_ed25519_dsse_signed_packet_and_never_silent_downgrade(self):
         if ED25519_AVAILABLE:

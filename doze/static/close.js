@@ -1,6 +1,7 @@
 'use strict';
 const byId = id => document.getElementById(id);
 const node = (tag, text, cls) => { const n = document.createElement(tag); if (text !== undefined) n.textContent = text; if (cls) n.className = cls; return n; };
+const PLAIN_PROFILE_MAX = 64000, BUNDLE_MAX = 256000;
 let session, inputs, inspected, closeProfile, closeWorkflow, closeReport, benchReport, yearReport, teachingEvidence, activeScenario = 'messy', week = 1, busy = false, toastTimer;
 const profilePayload = () => closeWorkflow ? { ...closeWorkflow, profile: closeProfile } : closeProfile;
 const mappingComplete = () => closeProfile && ['payments', 'bank'].every(side => {
@@ -27,8 +28,10 @@ function gates() {
   byId('sleep').textContent = session?.inference_enabled ? '◉ AI awake' : '◌ AI asleep / blocked';
   byId('sleep').classList.toggle('asleep', !session?.inference_enabled);
   byId('test-mapping').disabled = busy || !closeProfile;
+  byId('probe-roles').disabled = busy || !mappingComplete();
   byId('export-workflow').disabled = busy || !benchReport || benchReport.passed !== benchReport.total;
   byId('run-year').disabled = busy || !closeProfile || session?.inference_enabled || !benchReport || benchReport.passed !== benchReport.total;
+  byId('export-year-chain-zip').disabled = byId('run-year').disabled;
   if (!session?.inference_enabled && !byId('close-model').value && byId('close-model').options.length) byId('close-model').options[0].textContent = 'AI asleep / wake to choose model';
 }
 async function work(label, action) {
@@ -97,7 +100,8 @@ function showProfile(result) {
   gates(); byId('mapping-panel').scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 function clearProof() {
-  benchReport = null; yearReport = null; byId('witness-results').replaceChildren(); byId('year-panel').hidden = true;
+  benchReport = null; yearReport = null; byId('witness-results').replaceChildren(); byId('role-probe-results').replaceChildren();
+  byId('chain-verify-result').replaceChildren(); byId('chain-verify-result').hidden = true; byId('year-panel').hidden = true;
 }
 function mappingChanged() {
   byId('mapping-approved').checked = false; byId('mapping-origin').textContent = 'EDITED / REVIEW REQUIRED';
@@ -112,6 +116,52 @@ function showBench(proof) {
     byId('witness-results').append(card);
   }
   gates();
+}
+function showRoleProbes(result) {
+  const container = byId('role-probe-results'); container.replaceChildren();
+  for (const probe of result.probes) {
+    const card = node('div', `${probe.diverges ? 'PASS' : 'FAIL'} / ${probe.name}`, 'witness' + (probe.diverges ? '' : ' failed'));
+    const bSummary = probe.verdict_b.error ? `error (${probe.verdict_b.error})` : `ready=${probe.verdict_b.ready}, statuses=${probe.verdict_b.statuses.join('/')}`;
+    card.append(node('small', `Swapped: ${probe.differing_roles.join(', ')}`),
+      node('small', `Original: ready=${probe.verdict_a.ready} | Swapped: ${bSummary}`));
+    container.append(card);
+  }
+}
+function showChainVerify(result) {
+  const box = byId('chain-verify-result'); box.replaceChildren(); box.hidden = false;
+  box.className = 'chain-verify-result ' + (result.valid ? 'valid' : 'invalid');
+  box.append(node('strong', result.valid ? `VALID / ${result.weeks_verified} weeks verified (${result.scheme})` : 'INVALID / Chain verification failed'));
+  box.append(node('p', result.reason));
+  if (result.head_chain_sha256) box.append(node('small', `Head SHA-256: ${result.head_chain_sha256}`));
+}
+function showSubsetDetails(inspector, settlement) {
+  const analysis = closeReport?.subset_analysis; if (!analysis) return;
+  const consolidated = settlement.status === 'orphan' ? analysis.consolidated_payouts.find(e => e.bank_batch === settlement.batch) : null;
+  const partial = settlement.status === 'mismatch' ? analysis.partial_matches.find(e => e.batch === settlement.batch) : null;
+  const entry = consolidated || partial;
+  if (!entry) {
+    if (settlement.status === 'missing') {
+      const refs = analysis.consolidated_payouts.filter(e => e.solutions.some(sol => sol.some(item => item.batch === settlement.batch)));
+      if (refs.length) {
+        const box = node('div', undefined, 'subset-box');
+        box.append(node('p', 'SUBSET-SUM DIAGNOSTIC', 'eyebrow'));
+        box.append(node('p', `Referenced by orphan transfer ${refs.map(r => `${r.bank_batch} (${r.status})`).join(', ')}. Review suggestion only; does not mark this exception clean.`));
+        inspector.append(box);
+      }
+    }
+    return;
+  }
+  const box = node('div', undefined, 'subset-box');
+  box.append(node('p', consolidated ? 'CONSOLIDATED PAYOUT CHECK' : 'PARTIAL-REFUND / HELD-ITEM CHECK', 'eyebrow'));
+  box.append(node('span', entry.status.toUpperCase(), `verdict subset-${entry.status}`));
+  box.append(node('p', entry.reason));
+  entry.solutions.forEach((sol, idx) => {
+    const label = sol.map(item => `${item.batch || item.id} (${amount(item.amount, entry.currency)})`).join(' + ');
+    const excluded = partial?.excluded_payment_ids?.[idx]?.length ? ` | excluded: ${partial.excluded_payment_ids[idx].join(', ')}` : '';
+    box.append(node('pre', `Candidate ${idx + 1}: ${label}${excluded}`, 'source-row'));
+  });
+  box.append(node('p', 'Review suggestion only. Does not mark this exception clean.', 'fine'));
+  inspector.append(box);
 }
 function showYear(report) {
   yearReport = report; byId('year-panel').hidden = false; byId('year-stats').replaceChildren(); byId('year-grid').replaceChildren();
@@ -151,6 +201,7 @@ function showSettlement(settlement) {
     }
     inspector.append(list);
   }
+  showSubsetDetails(inspector, settlement);
   inspector.append(node('p', `Mapping: ${closeReport.profile_sha256.slice(0, 16)}\nPayment source: ${closeReport.source_sha256.payments.slice(0, 16)}\nBank source: ${closeReport.source_sha256.bank.slice(0, 16)}`, 'record-list'));
 }
 function showReport(report) {
@@ -173,6 +224,14 @@ function showReport(report) {
   byId('row-issues').replaceChildren();
   if (report.issues.length) byId('row-issues').append(node('p', 'Totals above include valid payment rows only. Quarantined records are excluded. This is not a complete close.'));
   for (const issue of report.issues) byId('row-issues').append(node('p', `${issue.source} record ${issue.record} / ${issue.id || 'no ID'}: ${issue.reason}`));
+  const subsetBox = byId('subset-summary'); subsetBox.replaceChildren();
+  if (report.subset_analysis) {
+    const counts = items => Object.entries(items.reduce((acc, item) => ({ ...acc, [item.status]: (acc[item.status] || 0) + 1 }), {}))
+      .map(([status, count]) => `${count} ${status}`).join(', ') || 'none';
+    subsetBox.hidden = false;
+    subsetBox.append(node('strong', 'Subset-sum analysis attached (read-only)'),
+      node('p', `Consolidated payouts: ${report.subset_analysis.consolidated_payouts.length} (${counts(report.subset_analysis.consolidated_payouts)}). Partial matches: ${report.subset_analysis.partial_matches.length} (${counts(report.subset_analysis.partial_matches)}). Click an orphan or mismatch settlement to inspect candidates. Unresolved items stay blocked.`));
+  } else { subsetBox.hidden = true; }
   const first = report.settlements.find(s => s.status !== 'matched') || report.settlements[0];
   if (first) showSettlement(first);
   byId('handoff-title').textContent = report.ready ? 'Your handoff is ready.' : 'A clean handoff is blocked.';
@@ -203,6 +262,7 @@ for (const side of ['payments', 'bank']) {
 }
 byId('headers-approved').onchange = gates;
 byId('mapping-approved').onchange = gates;
+byId('subset-payouts').onchange = invalidate;
 byId('report-approved').onchange = gates;
 byId('decimal-mark').onchange = () => { if (closeProfile) { closeProfile.mapping.decimal_mark = byId('decimal-mark').value; mappingChanged(); } byId('headers-approved').checked = false; gates(); };
 byId('column-explanation').oninput = () => { byId('headers-approved').checked = false; gates(); };
@@ -233,15 +293,20 @@ byId('manual-mapping').onclick = () => {
     provenance: { source: 'Manual mapping draft. Choose every role explicitly. No model was called.' } });
 };
 byId('import-mapping').onchange = () => work('Validating imported mapping locally…', async () => {
-  const file = byId('import-mapping').files[0]; if (!file || file.size > 64000) throw new Error('Choose a mapping or workflow JSON smaller than 64 KB.');
-  const validated = await request('close/profile', { profile: JSON.parse(await file.text()) });
-  showProfile({ profile: validated }); byId('import-mapping').value = '';
+  try {
+    const file = byId('import-mapping').files[0]; if (!file || file.size > BUNDLE_MAX) throw new Error('Choose a mapping or workflow JSON smaller than 256 KB.');
+    const parsed = JSON.parse(await file.text());
+    if (parsed?.format !== 'doze-close-workflow-v1' && file.size > PLAIN_PROFILE_MAX) throw new Error('Choose a plain mapping smaller than 64 KB (workflow bundles allow up to 256 KB).');
+    const validated = await request('close/profile', { profile: parsed });
+    showProfile({ profile: validated });
+  } finally { byId('import-mapping').value = ''; }
 });
 byId('export-mapping').onclick = () => work('Validating a portable mapping…', async () => {
   closeProfile = await request('close/profile', { profile: closeProfile }); download('doze-close-profile.json', closeProfile);
 });
 byId('reconcile').onclick = () => work('Matching exact references and checking every cent. No model call…', async () => {
-  const report = await request('close/reconcile', { ...inputs, profile: profilePayload(), mapping_approved: byId('mapping-approved').checked });
+  const report = await request('close/reconcile', { ...inputs, profile: profilePayload(), mapping_approved: byId('mapping-approved').checked,
+    subset_payouts: byId('subset-payouts').checked });
   showReport(report);
 });
 byId('export-review').onclick = () => download('doze-review-evidence.json', closeReport);
@@ -255,12 +320,36 @@ byId('test-mapping').onclick = () => work('Checking eight fixed synthetic outcom
   if (benchReport.passed === benchReport.total) closeWorkflow = await request('close/workflow', { profile: closeProfile });
   toast(`${benchReport.passed}/${benchReport.total} studio witnesses passed. ${benchReport.passed === benchReport.total ? 'This mapping can travel with its tests.' : 'Review the failed expectations. No passing workflow will be exported.'}`);
 });
+byId('probe-roles').onclick = () => work('Synthesizing counterexample role probes for this schema. No model call…', async () => {
+  const result = await request('close/role-probes', { profile: closeProfile });
+  showRoleProbes(result);
+  toast(result.all_distinguished ? 'All 3 role-swap probes diverged on this custom schema.' : 'One or more role-swap probes failed to diverge. Inspect the mapping.');
+});
 byId('export-workflow').onclick = () => work('Rechecking executable witnesses before export…', async () => {
   closeWorkflow = await request('close/workflow', { profile: closeProfile }); download('doze-close-workflow.json', closeWorkflow);
 });
 byId('run-year').onclick = () => work('Replaying 52 synthetic Fridays. Existing sources are untouched. No inference…', async () => {
   if (session.inference_enabled) throw new Error('Put AI to sleep first.');
   showYear(await request('close/year', { profile: profilePayload() }));
+});
+byId('export-year-chain-zip').onclick = () => work('Building hash-chained 52-week close ZIP. No inference…', async () => {
+  if (session.inference_enabled) throw new Error('Put AI to sleep first.');
+  const blob = await request('close/year-chain-zip', { profile: profilePayload() });
+  download('doze-year-chain.zip', blob);
+  toast('Tamper-evident year-chain ZIP downloaded (hash-chain-only).');
+});
+byId('verify-chain-file').onchange = () => work('Verifying hash chain locally…', async () => {
+  const file = byId('verify-chain-file').files[0];
+  try {
+    if (!file || file.size > BUNDLE_MAX) throw new Error('Choose a year-chain JSON smaller than 256 KB.');
+    const parsed = JSON.parse(await file.text());
+    const result = await request('close/verify-chain', { packet: parsed });
+    showChainVerify(result);
+    toast(result.valid ? `Verified ${result.weeks_verified} weeks (${result.scheme}).` : `Chain invalid: ${result.reason}`, !result.valid);
+  } catch (error) {
+    showChainVerify({ valid: false, reason: error.message });
+    throw error;
+  } finally { byId('verify-chain-file').value = ''; }
 });
 byId('export-year').onclick = () => download('doze-synthetic-year.json', yearReport);
 byId('sleep').onclick = () => work('Changing Doze’s inference gate, not stopping shared Ollama…', async () => {

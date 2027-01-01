@@ -2,7 +2,6 @@
 import copy
 import json
 
-from . import compiler
 from .close import MAPPING_SCHEMA, csv_output, profile, reconcile
 from .engine import SafetyError, fingerprint
 
@@ -43,6 +42,7 @@ def compile_mapping(payment_headers, bank_headers, model, mark='.', hint=''):
     # Ollama's format grammar constrains tokens; include the shape in the prompt too.
     # Otherwise the only complete JSON example visible to the model is the refusal.
     system = SYSTEM + '\nSuccessful mapping JSON schema:\n' + json.dumps(schema)
+    from . import compiler
     raw, provenance = compiler.generate(system, {'payment_headers': payment_headers,
         'bank_headers': bank_headers, 'decimal_mark': mark, 'user_hint': hint}, schema, model)
     artifact = profile(raw, payment_headers, bank_headers)

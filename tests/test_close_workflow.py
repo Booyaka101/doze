@@ -246,3 +246,164 @@ class CLITests(unittest.TestCase):
             self.assertEqual(code, 2)
             self.assertEqual(out, '')
             self.assertTrue(error.startswith('Doze:'))
+
+        plain = profile(MAPPING, PAYMENT_HEADERS, BANK_HEADERS)
+        padded_plain = json.dumps(plain) + (' ' * 65000)
+        self.profile_path.write_text(padded_plain, encoding='utf-8')
+        code, _, error = self.run_cli(['--mapping-approved'])
+        self.assertEqual(code, 2)
+        self.assertIn('64000', error)
+
+        padded_workflow = json.dumps(self.contract) + (' ' * 80000)
+        self.profile_path.write_text(padded_workflow, encoding='utf-8')
+        code, out, error = self.run_cli(['--mapping-approved'])
+        self.assertEqual((code, error), (0, ''))
+        self.assertEqual(json.loads(out)['matched'], 4)
+
+        oversized_workflow = json.dumps(self.contract) + (' ' * 260000)
+        self.profile_path.write_text(oversized_workflow, encoding='utf-8')
+        code, _, error = self.run_cli(['--mapping-approved'])
+        self.assertEqual(code, 2)
+        self.assertIn('256000', error)
+
+    def test_subset_payouts_flag_attaches_unique_consolidated_match_and_keeps_exit_2(self):
+        from doze.close import csv_output
+        (self.root / 'payments.csv').write_text(csv_output(PAYMENT_HEADERS, [
+            ['S1', 'BATCH-A', '100.00', '0.00', 'USD'],
+            ['S2', 'BATCH-B', '150.00', '0.00', 'USD'],
+        ]), encoding='utf-8', newline='')
+        (self.root / 'bank.csv').write_text(csv_output(BANK_HEADERS, [
+            ['BK-1', 'PAYOUT-250', '250.00', 'USD'],
+        ]), encoding='utf-8', newline='')
+        base_code, base_out, _ = self.run_cli(['--mapping-approved'])
+        self.assertEqual(base_code, 2)
+        base_report = json.loads(base_out)
+
+        code, out, error = self.run_cli(['--mapping-approved', '--subset-payouts'])
+        self.assertEqual((code, error), (2, ''))
+        report = json.loads(out)
+        self.assertFalse(report['ready'])
+        self.assertEqual(report['sha256'], base_report['sha256'])
+        self.assertEqual(report['subset_analysis']['consolidated_payouts'][0]['status'], 'unique')
+
+    def test_probe_roles_runs_with_profile_alone_on_custom_schema(self):
+        custom = profile(
+            {'name': 'Custom Stripe', 'decimal_mark': '.',
+             'payments': {'id': 'charge_id', 'batch': 'payout_id', 'gross': 'gross_amt', 'fee': 'fee_amt', 'currency': 'ccy'},
+             'bank': {'id': 'row_id', 'batch': 'desc_ref', 'amount': 'net_amt', 'currency': 'iso'}},
+            ['charge_id', 'payout_id', 'gross_amt', 'fee_amt', 'ccy', 'note'],
+            ['row_id', 'desc_ref', 'net_amt', 'iso', 'memo'],
+        )
+        custom_path = self.root / 'custom.json'
+        custom_path.write_text(json.dumps(custom), encoding='utf-8')
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), patch('socket.socket', side_effect=AssertionError('No network')):
+            code = main(['--profile', str(custom_path), '--probe-roles'])
+        self.assertEqual((code, err.getvalue()), (0, ''))
+        res = json.loads(out.getvalue())
+        self.assertTrue(res['all_distinguished'])
+        self.assertEqual(len(res['probes']), 3)
+
+    def test_year_chain_zip_and_verify_chain_cli_roundtrip_and_tamper(self):
+        import os
+        zip_path = self.root / 'year.zip'
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), patch('socket.socket', side_effect=AssertionError('No network')):
+            code = main(['--profile', str(self.profile_path), '--year-chain-zip', str(zip_path)])
+        self.assertEqual((code, err.getvalue()), (0, ''))
+        self.assertTrue(zipfile.is_zipfile(zip_path))
+        before = zip_path.read_bytes()
+
+        # Refuse overwriting existing ZIP.
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(['--profile', str(self.profile_path), '--year-chain-zip', str(zip_path)])
+        self.assertEqual(code, 2)
+        self.assertEqual(zip_path.read_bytes(), before)
+
+        chain_path = self.root / 'year-chain.json'
+        with zipfile.ZipFile(zip_path) as archive:
+            chain_bytes = archive.read('year-chain.json')
+        chain_path.write_bytes(chain_bytes)
+
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err), patch('socket.socket', side_effect=AssertionError('No network')):
+            code = main(['--verify-chain', str(chain_path)])
+        self.assertEqual((code, err.getvalue()), (0, ''))
+        ok = json.loads(out.getvalue())
+        self.assertTrue(ok['valid'])
+        self.assertEqual(ok['weeks_verified'], 52)
+
+        # Flip 1 byte in head_chain_sha256 hex digest.
+        pkt = json.loads(chain_bytes)
+        ch = pkt['head_chain_sha256'][0]
+        pkt['head_chain_sha256'] = ('0' if ch != '0' else '1') + pkt['head_chain_sha256'][1:]
+        tampered_path = self.root / 'tampered.json'
+        tampered_path.write_text(json.dumps(pkt), encoding='utf-8')
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(['--verify-chain', str(tampered_path)])
+        self.assertEqual(code, 2)
+        self.assertFalse(json.loads(out.getvalue())['valid'])
+
+        # HMAC signing via environment variable (never argv).
+        hmac_zip = self.root / 'hmac.zip'
+        with patch.dict(os.environ, {'DOZE_TEST_HMAC': 'super-secret-key-at-least-32-bytes'}):
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(['--profile', str(self.profile_path), '--year-chain-zip', str(hmac_zip),
+                             '--weeks', '4', '--scheme', 'hmac-sha256-v1', '--hmac-key-env', 'DOZE_TEST_HMAC', '--key-id', 'cli-k1'])
+            self.assertEqual((code, err.getvalue()), (0, ''))
+            hmac_json = self.root / 'hmac-chain.json'
+            with zipfile.ZipFile(hmac_zip) as archive:
+                hmac_json.write_bytes(archive.read('year-chain.json'))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(['--verify-chain', str(hmac_json), '--hmac-key-env', 'DOZE_TEST_HMAC',
+                             '--require-scheme', 'hmac-sha256-v1', '--expected-key-id', 'cli-k1'])
+            self.assertEqual((code, err.getvalue()), (0, ''))
+            self.assertTrue(json.loads(out.getvalue())['valid'])
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(['--verify-chain', str(hmac_json), '--hmac-key-env', 'DOZE_TEST_HMAC',
+                             '--expected-key-id', 'wrong-kid'])
+            self.assertEqual(code, 2)
+            self.assertFalse(json.loads(out.getvalue())['valid'])
+
+        # Missing env var fails cleanly.
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(['--profile', str(self.profile_path), '--year-chain-zip', str(self.root / 'missing-env.zip'),
+                         '--scheme', 'hmac-sha256-v1', '--hmac-key-env', 'DOZE_UNSET_KEY_999'])
+        self.assertEqual(code, 2)
+        self.assertIn('DOZE_UNSET_KEY_999', err.getvalue())
+
+        # Incompatible mode combination rejected cleanly.
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = main(['--profile', str(self.profile_path), '--probe-roles', '--verify-chain', str(chain_path)])
+        self.assertEqual(code, 2)
+
+        # Optional Ed25519 signing/verifying via key files when cryptography is installed.
+        from doze.close_workflow import ED25519_AVAILABLE, generate_ed25519_keypair
+        if ED25519_AVAILABLE:
+            kp = generate_ed25519_keypair()
+            priv_path = self.root / 'priv.pem'
+            pub_path = self.root / 'pub.pem'
+            priv_path.write_text(kp['private_key_pem'], encoding='utf-8')
+            pub_path.write_text(kp['public_key_pem'], encoding='utf-8')
+            ed_zip = self.root / 'ed.zip'
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(['--profile', str(self.profile_path), '--year-chain-zip', str(ed_zip),
+                             '--weeks', '3', '--scheme', 'ed25519-dsse-v1', '--signing-key-file', str(priv_path)])
+            self.assertEqual((code, err.getvalue()), (0, ''))
+            ed_json = self.root / 'ed-chain.json'
+            with zipfile.ZipFile(ed_zip) as archive:
+                ed_json.write_bytes(archive.read('year-chain.json'))
+            out, err = io.StringIO(), io.StringIO()
+            with redirect_stdout(out), redirect_stderr(err):
+                code = main(['--verify-chain', str(ed_json), '--public-key-file', str(pub_path),
+                             '--require-scheme', 'ed25519-dsse-v1', '--expected-key-id', kp['key_id']])
+            self.assertEqual((code, err.getvalue()), (0, ''))
+            self.assertTrue(json.loads(out.getvalue())['valid'])
