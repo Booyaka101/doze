@@ -194,6 +194,105 @@ class ServerTests(unittest.TestCase):
         self.assertNotEqual(saved['id'], new['id'])
         self.assertEqual(saved['certificate'], new['certificate'])
 
+    def test_new_close_routes_require_csrf(self):
+        for route in ('/api/close/role-probes', '/api/close/year-chain', '/api/close/year-chain-zip', '/api/close/verify-chain'):
+            with self.subTest(route=route):
+                self.assertEqual(self.request(route, {})[0], 403)
+
+    def test_subset_payouts_option_preserves_base_report_and_requires_approval(self):
+        from doze.close import csv_output, reconcile
+        contract = profile(MAPPING, PAYMENT_HEADERS, BANK_HEADERS)
+        payments_csv = csv_output(PAYMENT_HEADERS, [
+            ['S1', 'BATCH-A', '100.00', '0.00', 'USD'],
+            ['S2', 'BATCH-B', '150.00', '0.00', 'USD'],
+        ])
+        bank_csv = csv_output(BANK_HEADERS, [
+            ['BK-1', 'PAYOUT-250', '250.00', 'USD'],
+        ])
+        base_body = {'profile': contract, 'payments_csv': payments_csv, 'bank_csv': bank_csv}
+        self.assertEqual(self.request('/api/close/reconcile', {**base_body, 'subset_payouts': True}, self.token)[0], 400)
+        self.assertEqual(self.request('/api/close/reconcile', {**base_body, 'mapping_approved': True, 'subset_payouts': 'yes'}, self.token)[0], 400)
+
+        code_omitted, raw_omitted, _ = self.request('/api/close/reconcile', {**base_body, 'mapping_approved': True}, self.token)
+        code_false, raw_false, _ = self.request('/api/close/reconcile', {**base_body, 'mapping_approved': True, 'subset_payouts': False}, self.token)
+        expected = reconcile(contract, payments_csv, bank_csv)
+        self.assertEqual((code_omitted, code_false), (200, 200))
+        self.assertEqual(raw_omitted, json.dumps(expected).encode())
+        self.assertEqual(raw_false, raw_omitted)
+        self.assertNotIn('subset_analysis', json.loads(raw_omitted))
+
+        code_true, raw_true, _ = self.request('/api/close/reconcile', {**base_body, 'mapping_approved': True, 'subset_payouts': True}, self.token)
+        self.assertEqual(code_true, 200)
+        parsed = json.loads(raw_true)
+        self.assertFalse(parsed['ready'])
+        self.assertEqual(parsed['sha256'], expected['sha256'])
+        self.assertEqual(parsed['subset_analysis']['base_report_sha256'], expected['sha256'])
+        self.assertEqual(parsed['subset_analysis']['consolidated_payouts'][0]['status'], 'unique')
+        self.assertEqual([x['batch'] for x in parsed['subset_analysis']['consolidated_payouts'][0]['solutions'][0]], ['BATCH-A', 'BATCH-B'])
+
+    def test_role_probes_endpoint_supports_custom_schema_with_zero_model_calls(self):
+        custom = profile(
+            {'name': 'Custom PayPal', 'decimal_mark': ',',
+             'payments': {'id': 'tx', 'batch': 'grp', 'gross': 'g', 'fee': 'f', 'currency': 'cur'},
+             'bank': {'id': 'bid', 'batch': 'bref', 'amount': 'amt', 'currency': 'bcur'}},
+            ['tx', 'grp', 'g', 'f', 'cur', 'memo'],
+            ['bid', 'bref', 'amt', 'bcur', 'note'],
+        )
+        code, raw, _ = self.request('/api/close/role-probes', {'profile': custom}, self.token)
+        self.assertEqual(code, 200)
+        res = json.loads(raw)
+        self.assertTrue(res['all_distinguished'])
+        self.assertEqual(len(res['probes']), 3)
+        self.assertEqual(res['model_calls'], 0)
+
+    def test_year_chain_and_verify_endpoints_respect_sleep_and_detect_tampering(self):
+        import io
+        import zipfile
+        contract = profile(MAPPING, PAYMENT_HEADERS, BANK_HEADERS)
+        self.assertEqual(self.request('/api/close/year-chain', {'profile': contract}, self.token)[0], 400)
+        self.assertEqual(self.request('/api/close/year-chain-zip', {'profile': contract}, self.token)[0], 400)
+        try:
+            self.request('/api/inference', {'enabled': False}, self.token)
+            self.assertEqual(self.request('/api/close/year-chain', {'profile': contract, 'scheme': 'hmac-sha256-v1'}, self.token)[0], 400)
+            self.assertEqual(self.request('/api/close/year-chain', {'profile': contract, 'weeks': True}, self.token)[0], 400)
+
+            code, raw_json, _ = self.request('/api/close/year-chain', {'profile': contract}, self.token)
+            self.assertEqual(code, 200)
+            pkt = json.loads(raw_json)
+            self.assertEqual(pkt['week_count'], 52)
+            self.assertEqual(pkt['attestation']['scheme'], 'hash-chain-only')
+
+            code, raw_zip, headers = self.request('/api/close/year-chain-zip', {'profile': contract}, self.token)
+            self.assertEqual(code, 200)
+            self.assertEqual(headers['Content-Type'], 'application/zip')
+            with zipfile.ZipFile(io.BytesIO(raw_zip)) as archive:
+                extracted = json.loads(archive.read('year-chain.json'))
+
+            code, raw_ok, _ = self.request('/api/close/verify-chain', {'packet': extracted}, self.token)
+            self.assertEqual(code, 200)
+            ok = json.loads(raw_ok)
+            self.assertTrue(ok['valid'])
+            self.assertEqual(ok['weeks_verified'], 52)
+
+            tampered = json.loads(json.dumps(extracted))
+            tampered['weeks'][5]['matched'] += 1
+            code, raw_bad, _ = self.request('/api/close/verify-chain', {'packet': tampered}, self.token)
+            self.assertEqual(code, 200)
+            bad = json.loads(raw_bad)
+            self.assertFalse(bad['valid'])
+            self.assertIn('reason', bad)
+
+            code, raw_downgrade, _ = self.request('/api/close/verify-chain', {'packet': extracted, 'require_scheme': 'hmac-sha256-v1'}, self.token)
+            self.assertEqual(code, 200)
+            self.assertFalse(json.loads(raw_downgrade)['valid'])
+
+            self.assertEqual(self.request('/api/close/verify-chain', {'packet': extracted, 'require_scheme': 'bogus'}, self.token)[0], 400)
+            code, raw_malformed, _ = self.request('/api/close/verify-chain', {'packet': 'not-a-dict'}, self.token)
+            self.assertEqual(code, 200)
+            self.assertFalse(json.loads(raw_malformed)['valid'])
+        finally:
+            self.request('/api/inference', {'enabled': True}, self.token)
+
 
 class CompilerTests(unittest.TestCase):
     def test_compiler_validates_local_output(self):

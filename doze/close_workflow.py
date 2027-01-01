@@ -125,14 +125,16 @@ def replay_year(raw_profile):
     contract = validate_profile(raw_profile)
     started = time.perf_counter()
     weeks = []
+    total_payments = 0
     for week in range(1, 53):
         scenario = 'messy' if week % 13 == 0 else 'penny' if week % 7 == 0 else 'clean'
         data = demo(scenario, week)
         report = reconcile(contract, data['payments_csv'], data['bank_csv'])
+        total_payments += report['source_records']['payments']
         weeks.append({'week': week, 'scenario': scenario, 'ready': report['ready'], 'matched': report['matched'],
                       'exceptions': report['exceptions'], 'report_sha256': report['sha256']})
     return {'synthetic': True, 'weeks': weeks, 'clean_weeks': sum(w['ready'] for w in weeks),
-            'held_weeks': sum(not w['ready'] for w in weeks), 'payments': 1248,
+            'held_weeks': sum(not w['ready'] for w in weeks), 'payments': total_payments,
             'matched': sum(w['matched'] for w in weeks), 'exceptions': sum(w['exceptions'] for w in weeks),
             'model_calls': 0, 'seconds': round(time.perf_counter() - started, 4),
             'profile_sha256': contract['sha256'],
@@ -247,7 +249,7 @@ def build_chained_year_packet(raw_profile, *, weeks=52, signing_key=None, hmac_k
     - `hmac-sha256-v1`: pure-stdlib DSSE v1.0 HMAC-SHA256 authentication.
     - `hash-chain-only`: unsigned SHA-256 hash chain over all weeks.
     """
-    if not isinstance(weeks, int) or not 1 <= weeks <= 52:
+    if type(weeks) is not int or not 1 <= weeks <= 52:
         raise SafetyError('weeks must be an integer between 1 and 52.')
     if signing_key is not None and hmac_key is not None:
         raise SafetyError('Provide either signing_key (Ed25519) or hmac_key (HMAC-SHA256), not both.')
@@ -529,13 +531,14 @@ def verify_chained_year_packet(chained_packet, *, public_key=None, hmac_key=None
     return fail('HMAC-SHA256 DSSE verification failed.', scheme=pkt_scheme, verified=len(weeks), head=prev)
 
 
-def export_chained_year_zip(chained_packet, *, public_key=None, hmac_key=None, require_scheme=None):
+def export_chained_year_zip(chained_packet, *, public_key=None, hmac_key=None, require_scheme=None, expected_key_id=None):
     """Export a verified chained 52-week close packet as a self-contained ZIP."""
     check = verify_chained_year_packet(
         chained_packet,
         public_key=public_key,
         hmac_key=hmac_key,
         require_scheme=require_scheme,
+        expected_key_id=expected_key_id,
     )
     if not check['valid']:
         raise SafetyError(f"Refusing to export unverified year packet: {check['reason']}")
