@@ -447,6 +447,9 @@ def verify_chained_year_packet(chained_packet, *, public_key=None, hmac_key=None
         )
 
     if pkt_scheme == SCHEME_HASH_CHAIN:
+        if expected_key_id is not None:
+            return fail('Refusing downgrade: expected_key_id supplied, but packet is unsigned hash-chain-only.',
+                        scheme=pkt_scheme, verified=len(weeks), head=prev)
         if att.get('envelope') is not None:
             return fail('hash-chain-only packet must not carry an unverified envelope.',
                         scheme=pkt_scheme, verified=len(weeks), head=prev)

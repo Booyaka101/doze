@@ -203,6 +203,11 @@ class ChainedClosePacketTests(unittest.TestCase):
         self.assertFalse(bad['valid'])
         self.assertIn('Week 17', bad['reason'])
 
+        # Reject expected_key_id on unsigned hash-chain-only packets.
+        key_id_downgrade = verify_chained_year_packet(pkt, expected_key_id='expected-k1')
+        self.assertFalse(key_id_downgrade['valid'])
+        self.assertIn('downgrade', key_id_downgrade['reason'].lower())
+
         # Exporting verified ZIP works; exporting tampered packet fails.
         raw_zip = export_chained_year_zip(pkt)
         with zipfile.ZipFile(io.BytesIO(raw_zip)) as archive:

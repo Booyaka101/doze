@@ -293,11 +293,13 @@ byId('manual-mapping').onclick = () => {
     provenance: { source: 'Manual mapping draft. Choose every role explicitly. No model was called.' } });
 };
 byId('import-mapping').onchange = () => work('Validating imported mapping locally…', async () => {
-  const file = byId('import-mapping').files[0]; if (!file || file.size > BUNDLE_MAX) throw new Error('Choose a mapping or workflow JSON smaller than 256 KB.');
-  const parsed = JSON.parse(await file.text());
-  if (parsed?.format !== 'doze-close-workflow-v1' && file.size > PLAIN_PROFILE_MAX) throw new Error('Choose a plain mapping smaller than 64 KB (workflow bundles allow up to 256 KB).');
-  const validated = await request('close/profile', { profile: parsed });
-  showProfile({ profile: validated }); byId('import-mapping').value = '';
+  try {
+    const file = byId('import-mapping').files[0]; if (!file || file.size > BUNDLE_MAX) throw new Error('Choose a mapping or workflow JSON smaller than 256 KB.');
+    const parsed = JSON.parse(await file.text());
+    if (parsed?.format !== 'doze-close-workflow-v1' && file.size > PLAIN_PROFILE_MAX) throw new Error('Choose a plain mapping smaller than 64 KB (workflow bundles allow up to 256 KB).');
+    const validated = await request('close/profile', { profile: parsed });
+    showProfile({ profile: validated });
+  } finally { byId('import-mapping').value = ''; }
 });
 byId('export-mapping').onclick = () => work('Validating a portable mapping…', async () => {
   closeProfile = await request('close/profile', { profile: closeProfile }); download('doze-close-profile.json', closeProfile);
