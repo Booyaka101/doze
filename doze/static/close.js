@@ -178,15 +178,39 @@ function showYear(report) {
   byId('year-detail').textContent = `${report.payments.toLocaleString()} synthetic payments checked in ${report.seconds}s. Not real history or measured human time saved. Choose any week for its verdict.`;
 }
 function amount(value, currency = '') {
-  if (value === null || value === undefined) return '—';
+  if (value === null || value === undefined) return '-';
   // Format the already-computed decimal string. Never use binary floats to calculate money.
   const [whole, cents = '00'] = value.split('.');
   return `${currency ? currency + ' ' : ''}${whole.replace(/\B(?=(\d{3})+(?!\d))/g, ',')}.${cents}`;
 }
+function settlementSeverity(status) {
+  if (status === 'matched') return 'ok';
+  if (status === 'mismatch' || status === 'invalid' || status === 'currency_conflict') return 'err';
+  return 'warn';
+}
+function filterSettlementRows() {
+  const input = byId('settlement-filter');
+  const query = (input?.value || '').trim().toLowerCase();
+  let visible = 0;
+  for (const row of byId('settlement-rows').querySelectorAll('tr')) {
+    const match = !query || row.dataset.search.includes(query);
+    row.hidden = !match;
+    if (match) visible += 1;
+  }
+  if (closeReport) {
+    const suffix = query ? ` (${visible} shown)` : '';
+    byId('match-count').textContent = `${closeReport.matched} matched / ${closeReport.exceptions} exceptions${suffix}`;
+  }
+}
 function showSettlement(settlement) {
+  byId('settlement-rows').querySelectorAll('tr').forEach(row => {
+    row.classList.toggle('is-selected', row.dataset.batch === settlement.batch);
+  });
   const inspector = byId('inspector'); inspector.replaceChildren();
   inspector.append(node('p', 'THE PAPER TRAIL / EXACT SOURCE RECORDS', 'eyebrow'), node('h3', settlement.batch), node('p', settlement.reason));
-  inspector.append(node('div', `${amount(settlement.gross)} − ${amount(settlement.fees)} = ${amount(settlement.expected)}\nBank: ${amount(settlement.received)}\nDifference: ${amount(settlement.difference)} ${settlement.currency}`, 'equation'));
+  const equation = node('div', `${amount(settlement.gross)} − ${amount(settlement.fees)} = ${amount(settlement.expected)}\nBank: ${amount(settlement.received)}\nDifference: ${amount(settlement.difference)} ${settlement.currency}`, 'equation');
+  equation.dataset.status = settlementSeverity(settlement.status);
+  inspector.append(equation);
   for (const side of ['payments', 'bank']) {
     const records = settlement[side === 'payments' ? 'payment_records' : 'bank_records'];
     const list = node('div', undefined, 'record-list'); list.append(node('p', `${side.toUpperCase()} / DATA RECORDS (header excluded)`));
@@ -216,11 +240,16 @@ function showReport(report) {
   byId('match-count').textContent = `${report.matched} matched / ${report.exceptions} exceptions`;
   byId('settlement-rows').replaceChildren();
   for (const settlement of report.settlements) {
-    const row = node('tr'); const id = node('td'); const button = node('button', settlement.batch); button.onclick = () => showSettlement(settlement); id.append(button);
+    const row = node('tr', undefined, 'semantic-row');
+    row.dataset.severity = settlementSeverity(settlement.status);
+    row.dataset.batch = settlement.batch;
+    row.dataset.search = `${settlement.batch} ${settlement.status} ${settlement.currency}`.toLowerCase();
+    const id = node('td'); const button = node('button', settlement.batch); button.onclick = () => showSettlement(settlement); id.append(button);
     const status = node('td'); status.append(node('span', settlement.status.toUpperCase(), 'verdict ' + settlement.status));
-    row.append(id, node('td', amount(settlement.expected, settlement.currency)), node('td', amount(settlement.received, settlement.currency)), status);
+    row.append(id, node('td', amount(settlement.expected, settlement.currency), 'num'), node('td', amount(settlement.received, settlement.currency), 'num'), status);
     byId('settlement-rows').append(row);
   }
+  filterSettlementRows();
   byId('row-issues').replaceChildren();
   if (report.issues.length) byId('row-issues').append(node('p', 'Totals above include valid payment rows only. Quarantined records are excluded. This is not a complete close.'));
   for (const issue of report.issues) byId('row-issues').append(node('p', `${issue.source} record ${issue.record} / ${issue.id || 'no ID'}: ${issue.reason}`));
@@ -234,6 +263,8 @@ function showReport(report) {
   } else { subsetBox.hidden = true; }
   const first = report.settlements.find(s => s.status !== 'matched') || report.settlements[0];
   if (first) showSettlement(first);
+  byId('handoff').classList.toggle('is-ready', !!report.ready);
+  byId('handoff').classList.toggle('is-blocked', !report.ready);
   byId('handoff-title').textContent = report.ready ? 'Your handoff is ready.' : 'A clean handoff is blocked.';
   byId('handoff-description').textContent = report.ready
     ? 'Four evidence files and a read-me: exact totals, source-record references and input hashes. This proves agreement between these exports, not that all transactions were exported. Check source completeness before relying on the handoff.'
@@ -264,6 +295,7 @@ byId('headers-approved').onchange = gates;
 byId('mapping-approved').onchange = gates;
 byId('subset-payouts').onchange = invalidate;
 byId('report-approved').onchange = gates;
+byId('settlement-filter')?.addEventListener('input', filterSettlementRows);
 byId('decimal-mark').onchange = () => { if (closeProfile) { closeProfile.mapping.decimal_mark = byId('decimal-mark').value; mappingChanged(); } byId('headers-approved').checked = false; gates(); };
 byId('column-explanation').oninput = () => { byId('headers-approved').checked = false; gates(); };
 byId('demo-explanation').onclick = () => {

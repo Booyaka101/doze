@@ -54,7 +54,7 @@ def make_server(engine, port=8741, demo=True):
                                             'runs': engine.runs(), 'sample_prompt': PROMPT, 'sample_cases': CASES})
                 if route == '/api/models':
                     return self.reply(200, {'models': compiler.models() if inference_enabled.is_set() else []})
-                if route in {'/', '/files', '/app.js', '/style.css', '/lab.css', '/teaching.css', '/mark.svg', '/close.js', '/close.css'}:
+                if route in {'/', '/files', '/app.js', '/style.css', '/lab.css', '/teaching.css', '/tokens.css', '/theme.js', '/mark.svg', '/close.js', '/close.css'}:
                     name = 'close.html' if route == '/' else 'index.html' if route == '/files' else route[1:]
                     mime = {'html': 'text/html', 'js': 'text/javascript', 'css': 'text/css', 'svg': 'image/svg+xml'}[name.split('.')[-1]]
                     return self.reply(200, (STATIC / name).read_bytes(), mime + '; charset=utf-8')
